@@ -64,6 +64,14 @@ public enum ClaudePlan: String, CaseIterable, Sendable {
     }
 
     public static func fromWebAccount(rateLimitTier: String?, billingType: String?) -> Self? {
+        self.fromWebAccount(rateLimitTier: rateLimitTier, billingType: billingType, seatTier: nil)
+    }
+
+    public static func fromWebAccount(rateLimitTier: String?, billingType: String?, seatTier: String?) -> Self? {
+        if self.teamSeatLoginMethod(seatTier: seatTier) != nil {
+            return .team
+        }
+
         if let plan = self.fromRateLimitTier(rateLimitTier) {
             return plan
         }
@@ -110,9 +118,18 @@ public enum ClaudePlan: String, CaseIterable, Sendable {
     }
 
     public static func webLoginMethod(rateLimitTier: String?, billingType: String?) -> String? {
-        self.fromWebAccount(
+        self.webLoginMethod(rateLimitTier: rateLimitTier, billingType: billingType, seatTier: nil)
+    }
+
+    public static func webLoginMethod(rateLimitTier: String?, billingType: String?, seatTier: String?) -> String? {
+        if let teamSeat = self.teamSeatLoginMethod(seatTier: seatTier) {
+            return teamSeat
+        }
+
+        return self.fromWebAccount(
             rateLimitTier: rateLimitTier,
-            billingType: billingType)?.brandedLoginMethod(rateLimitTier: rateLimitTier)
+            billingType: billingType,
+            seatTier: seatTier)?.brandedLoginMethod(rateLimitTier: rateLimitTier)
     }
 
     public static func cliCompatibilityLoginMethod(_ loginMethod: String?) -> String? {
@@ -148,6 +165,18 @@ public enum ClaudePlan: String, CaseIterable, Sendable {
             return .enterprise
         }
         return nil
+    }
+
+    private static func teamSeatLoginMethod(seatTier: String?) -> String? {
+        let tier = Self.normalized(seatTier)
+        guard tier.hasPrefix("team_") else { return nil }
+        if tier.contains("standard") {
+            return "Claude Team Standard"
+        }
+        if tier.contains("premium") || tier.contains("tier_1") {
+            return "Claude Team Premium"
+        }
+        return "Claude Team"
     }
 
     private static func maxUsageMultiplier(rateLimitTier: String?) -> String? {

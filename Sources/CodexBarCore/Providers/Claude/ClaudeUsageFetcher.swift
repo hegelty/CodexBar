@@ -1356,7 +1356,8 @@ extension ClaudeUsageFetcher {
     }
 
     private func applyWebExtrasIfNeeded(to snapshot: ClaudeUsageSnapshot) async -> ClaudeUsageSnapshot {
-        guard self.useWebExtras, self.dataSource != .web else { return snapshot }
+        let refinedSnapshot = await self.applyWebAccountPlanRefinementIfNeeded(to: snapshot)
+        guard self.useWebExtras, self.dataSource != .web else { return refinedSnapshot }
         do {
             let webData: ClaudeWebAPIFetcher.WebUsageData =
                 if let header = self.manualCookieHeader {
@@ -1374,33 +1375,106 @@ extension ClaudeUsageFetcher {
                         Self.log.debug(msg)
                     }
                 }
-            // Only merge usage/cost extras; keep identity fields from the primary data source.
-            let mergedExtraRateWindows = snapshot.extraRateWindows.isEmpty ? webData.extraRateWindows : snapshot
+            // Only merge usage/cost extras by default; allow web account metadata to refine a generic
+            // Team label with the exact Standard/Premium seat tier when available.
+            let mergedExtraRateWindows = refinedSnapshot.extraRateWindows.isEmpty ? webData.extraRateWindows : refinedSnapshot
                 .extraRateWindows
-            let mergedProviderCost = snapshot.providerCost ?? webData.extraUsageCost
-            if mergedProviderCost != snapshot.providerCost || mergedExtraRateWindows != snapshot.extraRateWindows {
+            let mergedProviderCost = refinedSnapshot.providerCost ?? webData.extraUsageCost
+            let mergedLoginMethod = Self.refinedLoginMethod(
+                current: refinedSnapshot.loginMethod,
+                web: webData.loginMethod)
+            if mergedProviderCost != refinedSnapshot.providerCost ||
+                mergedExtraRateWindows != refinedSnapshot.extraRateWindows ||
+                mergedLoginMethod != refinedSnapshot.loginMethod
+            {
                 return ClaudeUsageSnapshot(
-                    primary: snapshot.primary,
-                    primaryWindowKind: snapshot.primaryWindowKind,
-                    secondary: snapshot.secondary,
-                    opus: snapshot.opus,
+                    primary: refinedSnapshot.primary,
+                    primaryWindowKind: refinedSnapshot.primaryWindowKind,
+                    secondary: refinedSnapshot.secondary,
+                    opus: refinedSnapshot.opus,
                     extraRateWindows: mergedExtraRateWindows,
                     providerCost: mergedProviderCost,
-                    updatedAt: snapshot.updatedAt,
-                    accountEmail: snapshot.accountEmail,
-                    accountOrganization: snapshot.accountOrganization,
-                    loginMethod: snapshot.loginMethod,
-                    rawText: snapshot.rawText,
-                    oauthKeychainPersistentRefHash: snapshot.oauthKeychainPersistentRefHash,
-                    oauthHistoryOwnerIdentifier: snapshot.oauthHistoryOwnerIdentifier,
-                    oauthKeychainCredentialMismatch: snapshot.oauthKeychainCredentialMismatch,
-                    oauthKeychainCredentialAbsent: snapshot.oauthKeychainCredentialAbsent,
-                    oauthKeychainCredentialUnavailable: snapshot.oauthKeychainCredentialUnavailable)
+                    updatedAt: refinedSnapshot.updatedAt,
+                    accountEmail: refinedSnapshot.accountEmail,
+                    accountOrganization: refinedSnapshot.accountOrganization,
+                    loginMethod: mergedLoginMethod,
+                    rawText: refinedSnapshot.rawText,
+                    oauthKeychainPersistentRefHash: refinedSnapshot.oauthKeychainPersistentRefHash,
+                    oauthHistoryOwnerIdentifier: refinedSnapshot.oauthHistoryOwnerIdentifier,
+                    oauthKeychainCredentialMismatch: refinedSnapshot.oauthKeychainCredentialMismatch,
+                    oauthKeychainCredentialAbsent: refinedSnapshot.oauthKeychainCredentialAbsent,
+                    oauthKeychainCredentialUnavailable: refinedSnapshot.oauthKeychainCredentialUnavailable)
             }
         } catch {
             Self.log.debug("Claude web extras fetch failed: \(error.localizedDescription)")
         }
-        return snapshot
+        return refinedSnapshot
+    }
+
+    private func applyWebAccountPlanRefinementIfNeeded(to snapshot: ClaudeUsageSnapshot) async -> ClaudeUsageSnapshot {
+        guard self.dataSource != .web,
+              Self.isGenericTeamLoginMethod(snapshot.loginMethod)
+        else {
+            return snapshot
+        }
+
+        do {
+            let account: ClaudeWebAPIFetcher.AccountPlanInfo =
+                if let header = self.manualCookieHeader {
+                    try await ClaudeWebAPIFetcher.fetchAccountPlan(
+                        cookieHeader: header,
+                        targetOrganizationID: self.webOrganizationID)
+                    { msg in
+                        Self.log.debug(msg)
+                    }
+                } else {
+                    try await ClaudeWebAPIFetcher.fetchAccountPlan(
+                        browserDetection: self.browserDetection,
+                        targetOrganizationID: self.webOrganizationID)
+                    { msg in
+                        Self.log.debug(msg)
+                    }
+                }
+            let mergedLoginMethod = Self.refinedLoginMethod(
+                current: snapshot.loginMethod,
+                web: account.loginMethod)
+            guard mergedLoginMethod != snapshot.loginMethod else { return snapshot }
+            return ClaudeUsageSnapshot(
+                primary: snapshot.primary,
+                primaryWindowKind: snapshot.primaryWindowKind,
+                secondary: snapshot.secondary,
+                opus: snapshot.opus,
+                extraRateWindows: snapshot.extraRateWindows,
+                providerCost: snapshot.providerCost,
+                updatedAt: snapshot.updatedAt,
+                accountEmail: snapshot.accountEmail ?? account.email,
+                accountOrganization: snapshot.accountOrganization,
+                loginMethod: mergedLoginMethod,
+                rawText: snapshot.rawText,
+                oauthKeychainPersistentRefHash: snapshot.oauthKeychainPersistentRefHash,
+                oauthHistoryOwnerIdentifier: snapshot.oauthHistoryOwnerIdentifier,
+                oauthKeychainCredentialMismatch: snapshot.oauthKeychainCredentialMismatch,
+                oauthKeychainCredentialAbsent: snapshot.oauthKeychainCredentialAbsent,
+                oauthKeychainCredentialUnavailable: snapshot.oauthKeychainCredentialUnavailable)
+        } catch {
+            Self.log.debug("Claude web account plan refinement failed: \(error.localizedDescription)")
+            return snapshot
+        }
+    }
+
+    private static func refinedLoginMethod(current: String?, web: String?) -> String? {
+        let webText = web?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let webText, !webText.isEmpty else { return current }
+        guard self.isGenericTeamLoginMethod(current) else { return current }
+        let normalized = webText.lowercased()
+        guard normalized.contains("premium") || normalized.contains("standard") else { return current }
+        return webText
+    }
+
+    private static func isGenericTeamLoginMethod(_ loginMethod: String?) -> Bool {
+        guard ClaudePlan.fromCompatibilityLoginMethod(loginMethod) == .team else { return false }
+        let normalized = loginMethod?.lowercased() ?? ""
+        return !normalized.contains("premium") && !normalized.contains("standard")
     }
 
     // MARK: - Process helpers

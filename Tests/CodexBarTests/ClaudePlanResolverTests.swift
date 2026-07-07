@@ -48,6 +48,28 @@ struct ClaudePlanResolverTests {
     }
 
     @Test
+    func `web account seat tier maps Team Standard and Premium seats`() {
+        #expect(
+            ClaudePlan.webLoginMethod(
+                rateLimitTier: "default_raven",
+                billingType: "stripe_subscription",
+                seatTier: "team_standard")
+                == "Claude Team Standard")
+        #expect(
+            ClaudePlan.webLoginMethod(
+                rateLimitTier: "default_raven",
+                billingType: "stripe_subscription",
+                seatTier: "team_tier_1")
+                == "Claude Team Premium")
+        #expect(
+            ClaudePlan.webLoginMethod(
+                rateLimitTier: "default_raven",
+                billingType: "stripe_subscription",
+                seatTier: "team_premium")
+                == "Claude Team Premium")
+    }
+
+    @Test
     func `compatibility parser understands current labels`() {
         #expect(ClaudePlan.fromCompatibilityLoginMethod("Claude Max") == .max)
         #expect(ClaudePlan.fromCompatibilityLoginMethod("Max") == .max)

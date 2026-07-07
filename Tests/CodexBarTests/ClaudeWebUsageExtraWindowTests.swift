@@ -4,6 +4,49 @@ import Testing
 
 struct ClaudeWebUsageExtraWindowTests {
     @Test
+    func `parses Team Premium seat tier from account memberships`() throws {
+        let json = """
+        {
+          "email_address": "person@example.com",
+          "memberships": [
+            {
+              "seat_tier": "team_tier_1",
+              "organization": {
+                "uuid": "org-team",
+                "name": "Team Org",
+                "rate_limit_tier": "default_raven",
+                "billing_type": "stripe_subscription"
+              }
+            }
+          ]
+        }
+        """
+        let account = try #require(ClaudeWebAPIFetcher._parseAccountInfoForTesting(Data(json.utf8), orgId: "org-team"))
+        #expect(account.email == "person@example.com")
+        #expect(account.loginMethod == "Claude Team Premium")
+    }
+
+    @Test
+    func `parses Team Standard seat tier from account memberships`() throws {
+        let json = """
+        {
+          "memberships": [
+            {
+              "seat_tier": "team_standard",
+              "organization": {
+                "uuid": "org-team",
+                "rate_limit_tier": "default_raven",
+                "billing_type": "stripe_subscription"
+              }
+            }
+          ]
+        }
+        """
+        let account = try #require(ClaudeWebAPIFetcher._parseAccountInfoForTesting(Data(json.utf8), orgId: "org-team"))
+        #expect(account.loginMethod == "Claude Team Standard")
+    }
+
+    @Test
     func `parses claude web API sonnet usage response`() throws {
         let json = """
         {

@@ -104,6 +104,70 @@ struct ClaudeUsageTests {
     }
 
     @Test
+    func `oauth team login method is refined from web account seat tier`() async throws {
+        let usageResponse = try Self.makeOAuthUsageResponse()
+        let fetcher = ClaudeUsageFetcher(
+            browserDetection: BrowserDetection(cacheTTL: 0),
+            environment: [:],
+            dataSource: .oauth,
+            manualCookieHeader: "sessionKey=sk-ant-test",
+            webOrganizationID: "org-team")
+
+        let fetchOverride: @Sendable (String, Bool) async throws -> OAuthUsageResponse = { _, _ in
+            usageResponse
+        }
+        let loadCredsOverride: @Sendable (
+            [String: String],
+            Bool,
+            Bool) async throws -> ClaudeOAuthCredentials = { _, _, _ in
+                ClaudeOAuthCredentials(
+                    accessToken: "access-token",
+                    refreshToken: nil,
+                    expiresAt: Date(timeIntervalSinceNow: 3600),
+                    scopes: ["user:profile"],
+                    rateLimitTier: "claude_team",
+                    subscriptionType: nil)
+            }
+        let transport = ProviderHTTPTransportHandler { request in
+            guard let url = request.url else { throw URLError(.badURL) }
+            #expect(url.path == "/api/account")
+            let body = """
+            {
+              "email_address": "person@example.com",
+              "memberships": [
+                {
+                  "seat_tier": "team_tier_1",
+                  "organization": {
+                    "uuid": "org-team",
+                    "name": "Team Org",
+                    "rate_limit_tier": "claude_team",
+                    "billing_type": "stripe_subscription"
+                  }
+                }
+              ]
+            }
+            """
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"])!
+            return (Data(body.utf8), response)
+        }
+
+        let snapshot = try await ClaudeWebHTTPTransport.$overrideForTesting.withValue(transport) {
+            try await ClaudeUsageFetcher.$fetchOAuthUsageOverride.withValue(fetchOverride) {
+                try await ClaudeUsageFetcher.$loadOAuthCredentialsOverride.withValue(loadCredsOverride) {
+                    try await fetcher.loadLatestUsage(model: "sonnet")
+                }
+            }
+        }
+
+        #expect(snapshot.loginMethod == "Claude Team Premium")
+        #expect(snapshot.accountEmail == "person@example.com")
+    }
+
+    @Test
     func `oauth delegated retry second attempt still expired fails cleanly`() async throws {
         let loadCounter = AsyncCounter()
         let delegatedCounter = AsyncCounter()

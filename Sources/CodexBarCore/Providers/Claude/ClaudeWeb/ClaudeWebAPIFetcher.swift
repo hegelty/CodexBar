@@ -217,6 +217,16 @@ public enum ClaudeWebAPIFetcher {
         }
     }
 
+    public struct AccountPlanInfo: Sendable {
+        public let email: String?
+        public let loginMethod: String?
+
+        public init(email: String?, loginMethod: String?) {
+            self.email = email
+            self.loginMethod = loginMethod
+        }
+    }
+
     public struct ProbeResult: Sendable {
         public let url: String
         public let statusCode: Int?
@@ -274,6 +284,61 @@ public enum ClaudeWebAPIFetcher {
             expectedCacheObservation: .authoritative(nil))
     }
 
+    public static func fetchAccountPlan(
+        browserDetection: BrowserDetection,
+        targetOrganizationID: String? = nil,
+        logger: ((String) -> Void)? = nil) async throws -> AccountPlanInfo
+    {
+        try await ClaudeWebBrowserFetchSerialization.run {
+            try await self.fetchAccountPlanSerialized(
+                browserDetection: browserDetection,
+                targetOrganizationID: targetOrganizationID,
+                logger: logger)
+        }
+    }
+
+    public static func fetchAccountPlan(
+        cookieHeader: String,
+        targetOrganizationID: String? = nil,
+        logger: ((String) -> Void)? = nil) async throws -> AccountPlanInfo
+    {
+        let log: (String) -> Void = { msg in logger?("[claude-web] \(msg)") }
+        let sessionInfo = try self.sessionKeyInfo(cookieHeader: cookieHeader)
+        log("Using manual session key (\(sessionInfo.cookieCount) cookies)")
+        return try await self.fetchAccountPlan(
+            using: sessionInfo,
+            targetOrganizationID: targetOrganizationID,
+            logger: log)
+    }
+
+    public static func fetchAccountPlan(
+        using sessionKeyInfo: SessionKeyInfo,
+        targetOrganizationID: String? = nil,
+        logger: ((String) -> Void)? = nil) async throws -> AccountPlanInfo
+    {
+        let log: (String) -> Void = { msg in logger?(msg) }
+        let sessionKey = sessionKeyInfo.key
+        let renewalTracker = ClaudeWebSessionKeyRenewalTracker(initialSessionKey: sessionKey)
+        let orgID: String?
+        if let targetOrganizationID {
+            orgID = targetOrganizationID
+        } else {
+            orgID = try? await self.fetchOrganizationInfo(
+                sessionKey: sessionKey,
+                logger: log,
+                renewalTracker: renewalTracker).id
+        }
+        guard let account = await self.fetchAccountInfo(
+            sessionKey: renewalTracker.sessionKey,
+            orgId: orgID,
+            logger: log,
+            renewalTracker: renewalTracker)
+        else {
+            throw FetchError.invalidResponse
+        }
+        return AccountPlanInfo(email: account.email, loginMethod: account.loginMethod)
+    }
+
     private static func fetchUsageAndRenewCache(
         cachedEntry: CookieHeaderCache.Entry,
         targetOrganizationID: String?,
@@ -286,6 +351,40 @@ public enum ClaudeWebAPIFetcher {
             logger: logger,
             cacheSourceLabel: cachedEntry.sourceLabel,
             expectedCacheObservation: .authoritative(cachedEntry))
+    }
+
+    private static func fetchAccountPlanSerialized(
+        browserDetection: BrowserDetection,
+        targetOrganizationID: String?,
+        logger: ((String) -> Void)? = nil) async throws -> AccountPlanInfo
+    {
+        let log: (String) -> Void = { msg in logger?("[claude-web] \(msg)") }
+        if let cached = CookieHeaderCache.load(provider: .claude),
+           !cached.cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            do {
+                let sessionInfo = try self.sessionKeyInfo(cookieHeader: cached.cookieHeader)
+                return try await self.fetchAccountPlan(
+                    using: sessionInfo,
+                    targetOrganizationID: targetOrganizationID,
+                    logger: log)
+            } catch let error as FetchError {
+                switch error {
+                case .unauthorized, .noSessionKeyFound, .invalidSessionKey:
+                    _ = CookieHeaderCache.clearIfCurrent(provider: .claude, expected: cached)
+                default:
+                    throw error
+                }
+            } catch {
+                throw error
+            }
+        }
+
+        let sessionInfo = try self.extractSessionKeyInfo(browserDetection: browserDetection, logger: log)
+        return try await self.fetchAccountPlan(
+            using: sessionInfo,
+            targetOrganizationID: targetOrganizationID,
+            logger: log)
     }
 
     private static func fetchUsage(
@@ -758,6 +857,12 @@ public enum ClaudeWebAPIFetcher {
 
         struct Membership: Decodable {
             let organization: Organization
+            let seatTier: String?
+
+            enum CodingKeys: String, CodingKey {
+                case organization
+                case seatTier = "seat_tier"
+            }
 
             struct Organization: Decodable {
                 let uuid: String?
@@ -806,7 +911,8 @@ public enum ClaudeWebAPIFetcher {
         let membership = Self.selectMembership(response.memberships, orgId: orgId)
         let plan = ClaudePlan.webLoginMethod(
             rateLimitTier: membership?.organization.rateLimitTier,
-            billingType: membership?.organization.billingType)
+            billingType: membership?.organization.billingType,
+            seatTier: membership?.seatTier)
         return WebAccountInfo(email: email, loginMethod: plan)
     }
 
@@ -968,7 +1074,42 @@ public enum ClaudeWebAPIFetcher {
         targetOrganizationID: String? = nil,
         logger: ((String) -> Void)? = nil) async throws -> WebUsageData
     {
+        _ = sessionKeyInfo
         _ = targetOrganizationID
+        _ = logger
+        throw FetchError.notSupportedOnThisPlatform
+    }
+
+    public static func fetchAccountPlan(
+        browserDetection: BrowserDetection,
+        targetOrganizationID: String? = nil,
+        logger: ((String) -> Void)? = nil) async throws -> AccountPlanInfo
+    {
+        _ = browserDetection
+        _ = targetOrganizationID
+        _ = logger
+        throw FetchError.notSupportedOnThisPlatform
+    }
+
+    public static func fetchAccountPlan(
+        cookieHeader: String,
+        targetOrganizationID: String? = nil,
+        logger: ((String) -> Void)? = nil) async throws -> AccountPlanInfo
+    {
+        _ = cookieHeader
+        _ = targetOrganizationID
+        _ = logger
+        throw FetchError.notSupportedOnThisPlatform
+    }
+
+    public static func fetchAccountPlan(
+        using sessionKeyInfo: SessionKeyInfo,
+        targetOrganizationID: String? = nil,
+        logger: ((String) -> Void)? = nil) async throws -> AccountPlanInfo
+    {
+        _ = sessionKeyInfo
+        _ = targetOrganizationID
+        _ = logger
         throw FetchError.notSupportedOnThisPlatform
     }
 
